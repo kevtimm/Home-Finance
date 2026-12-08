@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS balance_history (
   PRIMARY KEY (account_id, date)
 );
 
+CREATE TABLE IF NOT EXISTS rate_history (
+  account_id TEXT NOT NULL,
+  effective TEXT NOT NULL,                 -- YYYY-MM-DD the rate starts
+  apr REAL NOT NULL,                       -- percent, e.g. 6.99
+  PRIMARY KEY (account_id, effective)
+);
+
 CREATE TABLE IF NOT EXISTS recurring_ignore (payee TEXT PRIMARY KEY);
 
 CREATE TABLE IF NOT EXISTS sync_log (
@@ -109,9 +116,27 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+# columns added after the first release; added in place so existing data is kept
+MIGRATIONS = {
+    "accounts": [
+        ("manual", "INTEGER DEFAULT 0"),        # 1 = entered by hand, not from SimpleFIN
+        ("anchor_balance", "REAL"),             # last balance you entered (signed like balance)
+        ("anchor_date", "TEXT"),                # date of that balance, YYYY-MM-DD
+        ("payment_match", "TEXT"),              # text that identifies payments in your transactions
+        ("payment_amount", "REAL"),             # your usual monthly payment
+        ("end_month", "TEXT"),                  # YYYY-MM the loan is scheduled to be paid off
+    ],
+}
+
+
 def init():
     c = conn()
     c.executescript(SCHEMA)
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        for name, decl in cols:
+            if name not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
     if c.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 0:
         c.executemany(
             "INSERT INTO categories(name, grp, sort) VALUES (?,?,?)",

@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, categorize, db, insights, simplefin
+from . import auth, categorize, db, insights, loans, simplefin
 
 log = logging.getLogger("finance")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -135,6 +135,7 @@ TX_SELECT = ("SELECT t.id, t.account_id, t.posted, t.amount, t.description, t.pa
 
 @app.get("/api/home")
 def home():
+    loans.refresh()
     month = insights.current_month()
     hist = insights.net_worth_history(60)
     bills = [r for r in insights.recurring() if r["next"] <= (dt.date.today() + dt.timedelta(days=10)).isoformat()]
@@ -311,7 +312,9 @@ async def suggest(request: Request):
 
 @app.get("/api/accounts")
 def accounts():
-    rows = db.q("SELECT id, org, name, display_name, type, balance, available, balance_date, hidden, updated_at "
+    loans.refresh()
+    rows = db.q("SELECT id, org, name, display_name, type, balance, available, balance_date, hidden, updated_at, "
+                "manual, anchor_date "
                 "FROM accounts ORDER BY CASE type WHEN 'cash' THEN 0 WHEN 'credit' THEN 1 WHEN 'investment' THEN 2 "
                 "WHEN 'loan' THEN 3 ELSE 4 END, balance DESC")
     hist = insights.net_worth_history(180)
@@ -328,6 +331,132 @@ async def edit_account(aid: str, request: Request):
         db.run("UPDATE accounts SET type=? WHERE id=?", (b["type"], aid))
     if "hidden" in b:
         db.run("UPDATE accounts SET hidden=? WHERE id=?", (1 if b["hidden"] else 0, aid))
+    # payment details only apply to accounts you entered by hand
+    if db.q1("SELECT 1 x FROM accounts WHERE id=? AND manual=1", (aid,)):
+        if "payment_match" in b:
+            db.run("UPDATE accounts SET payment_match=? WHERE id=?", ((b["payment_match"] or "").strip()[:60] or None, aid))
+            _loan_rule(b)
+        if "payment_amount" in b:
+            db.run("UPDATE accounts SET payment_amount=? WHERE id=?", (_money(b["payment_amount"]), aid))
+        if "end_month" in b:
+            db.run("UPDATE accounts SET end_month=? WHERE id=?", (_month(b["end_month"]), aid))
+        if "name" in b and (b["name"] or "").strip():
+            db.run("UPDATE accounts SET name=? WHERE id=?", (b["name"].strip()[:60], aid))
+        loans.refresh()
+    return {"ok": True}
+
+
+# ---------- manual accounts & loans ----------
+
+def _money(v):
+    try:
+        return round(abs(float(str(v).replace("$", "").replace(",", ""))), 2) if v not in (None, "") else None
+    except ValueError:
+        raise HTTPException(400, "Enter a number like 245.50.")
+
+
+def _month(v):
+    if not v:
+        return None
+    try:
+        insights.month_bounds(v)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Pick a month for the payoff date.")
+    return v
+
+
+def _date(v):
+    if not v:
+        return None
+    try:
+        dt.date.fromisoformat(v)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Pick a date.")
+    return v
+
+
+def _loan_rule(b: dict):
+    """Put this loan's payments in Loan payments, and keep them that way."""
+    match = (b.get("payment_match") or "").strip()
+    if b.get("make_rule") and len(match) >= 3:
+        cid = db.category_id("Loan payments")
+        if cid:
+            db.run("DELETE FROM rules WHERE lower(match)=lower(?)", (match,))
+            db.run("INSERT INTO rules(match, category_id, created_at) VALUES (?,?,?)", (match, cid, int(time.time())))
+            categorize.apply_rule_to_existing(match, cid)
+
+
+@app.post("/api/manual")
+async def create_manual(request: Request):
+    b = await body(request)
+    b["balance"] = _money(b.get("balance")) or 0
+    b["payment_amount"] = _money(b.get("payment_amount"))
+    b["end_month"] = _month(b.get("end_month"))
+    b["as_of"] = _date(b.get("as_of"))
+    if b.get("apr") not in (None, ""):
+        try:
+            b["apr"] = float(b["apr"])
+            assert 0 <= b["apr"] < 100
+        except (ValueError, AssertionError):
+            raise HTTPException(400, "Enter the interest rate as a percent, like 6.99.")
+    try:
+        aid = loans.create(b)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _loan_rule(b)
+    loans.refresh()
+    return {"id": aid}
+
+
+@app.get("/api/manual/details")
+def manual_details(id: str):
+    d = loans.details(id)
+    if not d:
+        raise HTTPException(404, "Not a manual account")
+    return d
+
+
+@app.post("/api/manual/balance")
+async def manual_balance(request: Request):
+    b = await body(request)
+    try:
+        loans.update_balance(b.get("id", ""), _money(b.get("balance")) or 0, _date(b.get("as_of")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/manual/rate")
+async def manual_rate(request: Request):
+    b = await body(request)
+    if not db.q1("SELECT 1 x FROM accounts WHERE id=? AND manual=1", (b.get("id"),)):
+        raise HTTPException(404, "Not a manual account")
+    try:
+        apr = float(b.get("apr"))
+        assert 0 <= apr < 100
+    except (TypeError, ValueError, AssertionError):
+        raise HTTPException(400, "Enter the interest rate as a percent, like 6.99.")
+    loans.set_rate(b["id"], apr, _date(b.get("effective")))
+    loans.refresh()
+    return {"ok": True}
+
+
+@app.post("/api/manual/rate/delete")
+async def manual_rate_delete(request: Request):
+    b = await body(request)
+    db.run("DELETE FROM rate_history WHERE account_id=? AND effective=?", (b.get("id"), b.get("effective")))
+    loans.refresh()
+    return {"ok": True}
+
+
+@app.post("/api/manual/delete")
+async def manual_delete(request: Request):
+    aid = (await body(request)).get("id")
+    if not db.q1("SELECT 1 x FROM accounts WHERE id=? AND manual=1", (aid,)):
+        raise HTTPException(400, "Only accounts you added by hand can be deleted.")
+    for sql in ("DELETE FROM rate_history WHERE account_id=?", "DELETE FROM balance_history WHERE account_id=?",
+                "DELETE FROM accounts WHERE id=?"):
+        db.run(sql, (aid,))
     return {"ok": True}
 
 

@@ -19,6 +19,8 @@ Explain things in plain language and show screenshots of UI changes before shipp
   - `categorize.py`: merchant-name cleanup (`clean_payee`) and auto-categorization.
   - `insights.py`: budgets, cash flow, recurring-bill detection, net worth history.
   - `auth.py`: password (PBKDF2) and signed session cookie.
+  - `loans.py`: manual accounts; loan balance estimates (statement balance + daily interest at the
+    rate in effect, minus payments matched in transactions) and payoff projections.
   - `static/`: the phone app. Plain JS (`app.js`), `styles.css`, `index.html`, `sw.js`,
     manifest, icons. **No build step and no npm**: edit the files directly.
 - `tests/`: `test_api.py` runs the full flow against `fake_simplefin.py`, a fake
@@ -92,6 +94,6 @@ for Dockerfile and dependency changes.
 
 ## Ideas the owner may ask for
 
-Not built yet: split transactions, manual/cash transactions, savings goals, investment
+Not built yet: split transactions, manual/cash transactions (manual *accounts* exist), savings goals, investment
 holdings, separate partner logins, spending trend charts, Home Assistant sensors
 (e.g. "budget left"), large-charge alerts.

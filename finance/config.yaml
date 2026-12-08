@@ -1,5 +1,5 @@
 name: Finance
-version: "0.1.0"
+version: "0.2.0"
 slug: finance
 description: A budgeting app for your phone, synced with your banks through SimpleFIN.
 url: https://github.com/Kevtimm/home-finance

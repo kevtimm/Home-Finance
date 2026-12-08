@@ -121,3 +121,74 @@ def test_clean_payee():
     assert clean_payee("TRADER JOE S #552 PORTLAND OR") == "Trader Joe's"
     assert clean_payee("AMAZON MKTPL*2K4L19") == "Amazon Marketplace"
     assert clean_payee("x", "Netflix") == "Netflix"
+
+
+def test_manual_loan(client):
+    import datetime as dt
+    from finance.app import db, loans
+    client.post("/api/login", json={"password": "correct horse"})
+    nw_before = client.get("/api/accounts").json()["net_worth"]
+    as_of = (dt.date.today() - dt.timedelta(days=75)).isoformat()
+    r = client.post("/api/manual", json={"name": "Solar loan", "org": "Sungage Financial", "type": "loan",
+                                         "balance": "18,000", "as_of": as_of, "apr": "4.99",
+                                         "payment_match": "sungage", "make_rule": True, "end_month": "2041-06"})
+    assert r.status_code == 200, r.text
+    aid = r.json()["id"]
+
+    # its payments got the Loan payments category through the rule
+    items = client.get("/api/transactions", params={"q": "sungage"}).json()["items"]
+    assert items and {t["category"] for t in items} == {"Loan payments"}
+
+    d = client.get("/api/manual/details", params={"id": aid}).json()
+    est, proj = d["estimate"], d["projection"]
+    assert len(est["payments"]) in (2, 3)
+    # check the math independently: daily interest, payments go to interest first
+    principal, accrued = 18000.0, 0.0
+    pays = {p["date"]: p["amount"] for p in est["payments"]}
+    day = dt.date.fromisoformat(as_of)
+    while day < dt.date.today():
+        day += dt.timedelta(days=1)
+        accrued += principal * 0.0499 / 365
+        if day.isoformat() in pays:
+            amt = pays[day.isoformat()]
+            ti = min(amt, accrued); accrued -= ti; principal -= amt - ti
+    assert abs(est["balance"] - (principal + accrued)) < 0.02
+    assert est["balance"] < 18000 + 18000 * 0.0499 * 75 / 365
+    assert proj["payment"] == 187.42
+    assert proj["next_interest"] > 0 and proj["next_principal"] > 0
+    assert abs(proj["next_interest"] + proj["next_principal"] - 187.42) < 0.02
+    assert proj["payoff"] > dt.date.today().strftime("%Y-%m")
+    assert proj["payment_for_end_date"] > 0
+
+    # it counts in net worth as debt
+    acc = client.get("/api/accounts").json()
+    loan = next(a for a in acc["accounts"] if a["id"] == aid)
+    assert loan["manual"] == 1 and abs(loan["balance"] + est["balance"]) < 0.01
+    assert abs(acc["net_worth"] - (nw_before - est["balance"])) < 0.02
+
+    # a higher rate means a higher balance and more interest per payment
+    client.post("/api/manual/rate", json={"id": aid, "apr": "8.5", "effective": as_of})
+    d2 = client.get("/api/manual/details", params={"id": aid}).json()
+    assert d2["estimate"]["balance"] > est["balance"]
+    assert d2["projection"]["next_interest"] > proj["next_interest"]
+    assert d2["estimate"]["apr"] == 8.5
+
+    # a new statement balance resets the estimate
+    client.post("/api/manual/balance", json={"id": aid, "balance": 17500, "as_of": dt.date.today().isoformat()})
+    d3 = client.get("/api/manual/details", params={"id": aid}).json()
+    assert d3["estimate"]["balance"] == 17500 and d3["days_since_statement"] == 0
+
+    # bad input is refused with a clear message
+    assert client.post("/api/manual/rate", json={"id": aid, "apr": "abc"}).status_code == 400
+    assert client.post("/api/manual", json={"name": "", "balance": 5}).status_code == 400
+
+    # a plain manual asset (e.g. a house) just uses the number you enter
+    h = client.post("/api/manual", json={"name": "House", "type": "other", "balance": 400000}).json()["id"]
+    assert next(a for a in client.get("/api/accounts").json()["accounts"] if a["id"] == h)["balance"] == 400000
+
+    # SimpleFIN syncs leave manual accounts alone, and deleting removes them
+    assert client.post("/api/sync", json={}).json()["ok"]
+    assert any(a["id"] == aid for a in client.get("/api/accounts").json()["accounts"])
+    assert client.post("/api/manual/delete", json={"id": aid}).status_code == 200
+    assert client.post("/api/manual/delete", json={"id": "ACT-chk"}).status_code == 400
+    assert not any(a["id"] == aid for a in client.get("/api/accounts").json()["accounts"])

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from cryptography.fernet import Fernet
 
-from . import categorize, db
+from . import categorize, db, loans
 
 MAX_WINDOW_DAYS = 85          # the Bridge caps one request at 90 days
 INITIAL_HISTORY_DAYS = 365
@@ -203,6 +203,7 @@ def sync(full: bool = False) -> dict:
             msg += " · " + "; ".join(errors[:3])
         db.run("UPDATE sync_log SET finished=?, ok=1, message=? WHERE id=?", (int(time.time()), msg, log_id))
         db.set_setting("last_sync", str(int(time.time())))
+        loans.refresh()  # new payments change loan estimates
         return {"ok": True, "message": msg, "new": total_new, "errors": errors}
     except Exception as e:  # noqa: BLE001 - shown to the user in Settings
         db.run("UPDATE sync_log SET finished=?, ok=0, message=? WHERE id=?", (int(time.time()), str(e)[:500], log_id))

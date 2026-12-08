@@ -32,6 +32,22 @@ already signed in through Home Assistant, so it won't ask for the app password.
    `http://homeassistant:8099` or `http://100.x.y.z:8099`. Add *that* address to
    your home screen so the icon works everywhere.
 
+## Accounts SimpleFIN can't connect
+
+On **Accounts**, tap **Add → Add an account by hand**.
+
+- **Loans:** enter the amount owed and date from your latest statement, the
+  interest rate, and a word from how the payment appears in your checking account
+  (for example `sungage`). The app estimates today's balance by adding daily
+  interest and subtracting each payment it finds. Payments pay interest first,
+  then principal.
+- **Rate changes:** open the loan → **Interest rate → Change**, and enter the new
+  rate with the date it started.
+- **Stay accurate:** every so often, tap **Update balance from a statement**. The
+  estimate starts fresh from that balance.
+- **Other things** (house, car, an account SimpleFIN can't reach): pick the type and
+  enter the value. Update it whenever you like.
+
 ## Options
 
 | Option | What it does |

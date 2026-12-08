@@ -552,10 +552,10 @@ async function viewAccounts() {
   const groups = TYPES.map(([t, label]) => ({ label, items: visible.filter((a) => a.type === t) })).filter((g) => g.items.length);
   if (hidden.length) groups.push({ label: 'Hidden (not in net worth)', items: hidden, hidden: true });
   const acctRow = (a) => `<button type="button" class="row" data-acct="${esc(a.id)}">
-    <div class="main"><span class="title">${esc(a.display_name || a.name)}</span><span class="subt">${esc(a.org || '')}${a.updated_at ? ' · ' + esc(timeAgo(a.updated_at)) : ''}</span></div>
+    <div class="main"><span class="title">${esc(a.display_name || a.name)}</span><span class="subt">${esc(acctSub(a))}</span></div>
     <span class="amt num">${money(signed(a))}</span></button>`;
   const v = shell(`
-    <header class="top"><h1>Accounts</h1><a class="btn secondary small" href="#/settings">${icon('plus', 14, 2.4)} Add</a></header>
+    <header class="top"><h1>Accounts</h1><button type="button" class="btn secondary small" id="addAcct">${icon('plus', 14, 2.4)} Add</button></header>
     ${d.accounts.length ? `
     <section class="card" style="padding:16px 18px 12px">
       <span class="stat-label" style="font-size:13px">Net worth</span>
@@ -566,8 +566,235 @@ async function viewAccounts() {
     ${groups.map((g) => `<section style="display:flex;flex-direction:column;gap:6px">
       <div class="section-head"><h2>${esc(g.label)}</h2>${g.hidden ? '' : `<span class="num">${money(g.items.reduce((s, a) => s + signed(a), 0), { cents: false })}</span>`}</div>
       <div class="card flush">${g.items.map(acctRow).join('')}</div></section>`).join('')}`
-    : emptyState('No accounts yet', 'Connect SimpleFIN in Settings to bring in your bank accounts.', '<a class="btn" href="#/settings">Connect banks</a>')}`, '#/accounts');
-  v.querySelectorAll('[data-acct]').forEach((b) => b.addEventListener('click', () => editAccount(d.accounts.find((a) => a.id === b.dataset.acct))));
+    : emptyState('No accounts yet', 'Connect SimpleFIN in Settings to bring in your bank accounts, or add one by hand.', '<a class="btn" href="#/settings">Connect banks</a>')}`, '#/accounts');
+  v.querySelector('#addAcct').onclick = addAccountMenu;
+  v.querySelectorAll('[data-acct]').forEach((b) => b.addEventListener('click', () => {
+    const a = d.accounts.find((x) => x.id === b.dataset.acct);
+    if (a.manual) openManual(a.id); else editAccount(a);
+  }));
+}
+
+
+// ---------- manual accounts & loans ----------
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const isDebt = (t) => t === 'loan' || t === 'credit';
+const daysAgo = (iso) => Math.round((dayStart(new Date()) - dayStart(isoDate(iso))) / 86400000);
+const fmtMonth = (m) => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+const pct = (n) => `${Number(n).toFixed(2).replace(/\.?0+$/, '')}%`;
+function acctSub(a) {
+  if (!a.manual) return `${a.org || ''}${a.updated_at ? ' · ' + timeAgo(a.updated_at) : ''}`;
+  const parts = [a.org, isDebt(a.type) ? 'Estimated' : 'Entered by hand'];
+  if (a.anchor_date && daysAgo(a.anchor_date) > (isDebt(a.type) ? 90 : 35)) parts.push('check balance');
+  return parts.filter(Boolean).join(' · ');
+}
+
+async function refreshManual(id) {
+  if ((location.hash || '#/').startsWith('#/accounts')) await viewAccounts();
+  if (id) openManual(id);
+}
+
+function addAccountMenu() {
+  const sheet = openSheet(`${sheetHead('Add an account')}
+    <div class="cat-list">
+      <button type="button" class="row" id="addManual"><span class="main"><span class="title">Add an account by hand</span>
+        <span class="subt" style="white-space:normal">Loans, or anything SimpleFIN can't connect, like a house or car. You enter the balance.</span></span><span class="chev">${icon('right', 18)}</span></button>
+      <a class="row" href="#/settings" data-close style="color:inherit"><span class="main"><span class="title">Connect another bank</span>
+        <span class="subt" style="white-space:normal">Add it on SimpleFIN's website, then sync here.</span></span><span class="chev">${icon('right', 18)}</span></a>
+    </div>`, 'Add an account');
+  sheet.querySelector('#addManual').onclick = () => { sheet.close(); manualForm(); };
+}
+
+async function paymentSuggestions() {
+  try { return (await api('recurring')).items.map((r) => r.payee); } catch { return []; }
+}
+
+async function manualForm() {
+  const today = todayISO();
+  const sugg = await paymentSuggestions();
+  const sheet = openSheet(`${sheetHead('Add an account')}
+    <form id="mf" style="display:flex;flex-direction:column;gap:12px">
+      <div class="field"><label for="mn">Name</label><input id="mn" required maxlength="60" placeholder="e.g. Solar loan"></div>
+      <div class="field"><label for="mo">Company <span style="font-weight:400">(optional)</span></label><input id="mo" maxlength="60" placeholder="e.g. Sungage Financial"></div>
+      <div class="field"><label for="mt">Type</label><select id="mt">
+        <option value="loan">Loan</option><option value="credit">Credit card</option><option value="cash">Cash</option>
+        <option value="investment">Investment</option><option value="other">Property or other</option></select></div>
+      <div class="grid2">
+        <div class="field"><label for="mb" id="mbl">Amount owed</label><input id="mb" inputmode="decimal" required placeholder="0.00"></div>
+        <div class="field"><label for="md">As of</label><input id="md" type="date" value="${today}" max="${today}" required></div>
+      </div>
+      <span class="hint small muted" id="mbh" style="margin-top:-6px">Use the balance and date from your latest statement.</span>
+      <div id="loanBits" style="display:flex;flex-direction:column;gap:12px">
+        <div class="grid2">
+          <div class="field"><label for="ma">Interest rate (APR %)</label><input id="ma" inputmode="decimal" placeholder="e.g. 5.99"></div>
+          <div class="field"><label for="mp">Monthly payment</label><input id="mp" inputmode="decimal" placeholder="Optional"></div>
+        </div>
+        <div class="field"><label for="mm">How the payment shows up in your transactions</label>
+          <input id="mm" list="msugg" maxlength="60" placeholder="e.g. Sungage" autocapitalize="off">
+          <datalist id="msugg">${sugg.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+          <span class="hint">A word from the payment's name in your checking account. The app subtracts these payments from the balance.</span></div>
+        <label class="card toggle-row" style="padding:0 14px" for="mr"><span style="font-weight:500">File these payments under Loan payments</span>
+          <span class="switch"><input type="checkbox" id="mr" checked><span></span></span></label>
+        <div class="field"><label for="me">Loan ends <span style="font-weight:400">(optional)</span></label><input id="me" type="month">
+          <span class="hint">Lets the app work out what the payment needs to be if your rate changes.</span></div>
+      </div>
+      <div class="err" id="merr" role="alert"></div>
+      <button class="btn block" type="submit">Add account</button>
+    </form>`, 'Add an account');
+  const f = sheet.querySelector('#mf');
+  const sync = () => {
+    const debt = isDebt(f.mt.value);
+    sheet.querySelector('#loanBits').style.display = debt ? 'flex' : 'none';
+    sheet.querySelector('#mbl').textContent = debt ? 'Amount owed' : f.mt.value === 'other' ? 'Value' : 'Balance';
+    sheet.querySelector('#mbh').textContent = debt ? 'Use the balance and date from your latest statement.' : 'Update it whenever you like.';
+  };
+  f.mt.onchange = sync; sync();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const debt = isDebt(f.mt.value);
+    try {
+      const r = await api('manual', { method: 'POST', body: {
+        name: f.mn.value, org: f.mo.value, type: f.mt.value, balance: f.mb.value, as_of: f.md.value,
+        apr: debt ? f.ma.value : '', payment_amount: debt ? f.mp.value : '', payment_match: debt ? f.mm.value : '',
+        make_rule: debt && f.mr.checked, end_month: debt ? f.me.value : '' } });
+      sheet.close();
+      toast('Account added');
+      if (!(location.hash || '').startsWith('#/accounts')) location.hash = '#/accounts';
+      await refreshManual(r.id);
+    } catch (ex) { sheet.querySelector('#merr').textContent = ex.message; }
+  };
+  setTimeout(() => f.mn.focus(), 50);
+}
+
+async function openManual(id) {
+  let d;
+  try { d = await api('manual/details?id=' + encodeURIComponent(id)); } catch (e) { return showError(e); }
+  const a = d.account, est = d.estimate, p = d.projection;
+  const name = a.display_name || a.name;
+  const debt = isDebt(a.type);
+  const amount = debt && est ? est.balance : Math.abs(a.balance || 0);
+  const stale = d.days_since_statement != null && d.days_since_statement > (debt ? 90 : 35);
+  let body = '';
+  if (debt && est) {
+    const split = p.payment && p.next_interest != null
+      ? `<div class="split-bar" style="height:8px;margin-top:8px" role="img" aria-label="${money(p.next_interest)} interest, ${money(p.next_principal)} principal">
+           <div style="width:${(p.next_interest / p.payment) * 100}%;background:var(--warn)"></div><div style="width:${(p.next_principal / p.payment) * 100}%;background:var(--accent)"></div></div>
+         <div class="legend" style="margin-top:6px"><span><i style="background:var(--warn)"></i>${money(p.next_interest)} interest</span><span><i style="background:var(--accent)"></i>${money(p.next_principal)} principal</span></div>` : '';
+    const endNote = p.payment_for_end_date && p.payment && Math.abs(p.payment_for_end_date - p.payment) / p.payment > 0.01
+      ? `<p class="small muted" style="margin:8px 0 0">To pay it off by ${esc(fmtMonth(a.end_month))} at ${pct(p.apr)}, the payment would be <b style="color:var(--ink)">${money(p.payment_for_end_date)}</b>.</p>` : '';
+    body = `
+      <section class="card">
+        <div class="card-head"><h2>Next payment</h2><span class="meta">${esc(relDay(p.next_date))}</span></div>
+        ${p.payment ? `<div class="num" style="font-size:26px;font-weight:700;letter-spacing:-.02em">${money(p.payment)}</div>${split}${endNote}`
+          : '<p class="small muted" style="margin:4px 0 0">Add your monthly payment, or link how it shows up in your transactions, to see this.</p>'}
+        ${p.not_covering_interest ? `<div class="banner" style="margin-top:10px;border-color:var(--warn)">${icon('alert', 20)}<p>This payment doesn't cover the monthly interest (${money(p.monthly_interest)}), so the balance will grow.</p></div>` : ''}
+      </section>
+      <section class="card flush">
+        <button type="button" class="row" id="rateBtn"><div class="main"><span class="subt">Interest rate</span><span class="title">${pct(p.apr)} APR</span></div><span class="small" style="color:var(--accent);font-weight:600">Change</span></button>
+        ${p.payoff ? `<div class="row"><div class="main"><span class="subt">Paid off by</span><span class="title">${esc(fmtMonth(p.payoff))} · ${p.months_left} payment${p.months_left === 1 ? '' : 's'} left</span></div></div>
+        <div class="row"><div class="main"><span class="subt">Interest left to pay</span><span class="title num">${money(p.interest_left)}</span></div></div>` : ''}
+        <div class="row"><div class="main"><span class="subt">Interest building up</span><span class="title num">about ${money(p.monthly_interest)} a month</span></div></div>
+      </section>
+      <p class="small muted" style="margin:0 4px">Estimated from your ${money(Math.abs(a.anchor_balance))} balance on ${esc(isoDate(a.anchor_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))},
+        plus daily interest, minus ${est.payments.length} payment${est.payments.length === 1 ? '' : 's'} since${a.payment_match ? ` matching “${esc(a.payment_match)}”` : ''}.</p>
+      ${!a.payment_match ? `<div class="banner">${icon('alert', 20)}<p>Payments aren't linked yet, so the estimate only adds interest. Tap <b>Payment details</b> to link them.</p></div>` : ''}
+      ${d.recent_payments.length ? `<div class="section-head"><h2>Recent payments</h2></div><section class="card flush">${d.recent_payments.map((x) => {
+        const sp = est.payments.find((q) => q.date === x.date && q.amount === x.amount);
+        return `<div class="row" style="min-height:50px"><div class="main"><span class="title">${esc(isoDate(x.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))}</span>
+          ${sp ? `<span class="subt">${money(sp.interest)} interest · ${money(sp.principal)} principal</span>` : ''}</div><span class="amt num">${money(x.amount)}</span></div>`;
+      }).join('')}</section>` : ''}
+      ${d.rates.length > 1 ? `<div class="section-head"><h2>Rate history</h2></div><section class="card flush">${d.rates.slice().reverse().map((r) => `<div class="row" style="min-height:48px">
+        <div class="main"><span class="title">${pct(r.apr)}</span><span class="subt">from ${esc(isoDate(r.effective).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))}</span></div>
+        <button type="button" class="icon-btn" data-rmrate="${esc(r.effective)}" aria-label="Remove the ${pct(r.apr)} rate">${icon('close', 18)}</button></div>`).join('')}</section>` : ''}`;
+  }
+  const sheet = openSheet(`
+    ${sheetHead(name)}
+    <div class="big-amount num">${money(amount)}</div>
+    <div class="center-sub">${debt ? 'Estimated amount owed today' : 'Entered by hand'}${a.org ? ' · ' + esc(a.org) : ''}</div>
+    ${stale ? `<div class="banner">${icon('alert', 20)}<p>It's been ${d.days_since_statement} days since you entered a balance. Compare with your latest statement.</p></div>` : ''}
+    ${body}
+    <button type="button" class="btn block" id="updBal">${debt ? 'Update balance from a statement' : 'Update value'}</button>
+    ${debt ? '<button type="button" class="btn secondary block" id="payBtn">Payment details</button>' : ''}
+    <div class="grid2"><button type="button" class="btn secondary" id="editBtn">Rename or hide</button><button type="button" class="btn danger" id="delBtn">Delete</button></div>
+  `, name);
+  sheet.querySelector('#updBal').onclick = () => { sheet.close(); updateBalanceSheet(a, debt); };
+  sheet.querySelector('#rateBtn')?.addEventListener('click', () => { sheet.close(); rateSheet(a, p?.apr); });
+  sheet.querySelector('#payBtn')?.addEventListener('click', () => { sheet.close(); paymentSheet(a); });
+  sheet.querySelector('#editBtn').onclick = () => { sheet.close(); editAccount(a); };
+  sheet.querySelector('#delBtn').onclick = async () => {
+    if (!confirm(`Delete ${name}? Its balance history will be removed too.`)) return;
+    try { await api('manual/delete', { method: 'POST', body: { id: a.id } }); sheet.close(); toast('Account deleted'); refreshManual(); } catch (e) { showError(e); }
+  };
+  sheet.querySelectorAll('[data-rmrate]').forEach((b) => b.addEventListener('click', async () => {
+    await api('manual/rate/delete', { method: 'POST', body: { id: a.id, effective: b.dataset.rmrate } });
+    sheet.close(); refreshManual(a.id);
+  }));
+}
+
+function updateBalanceSheet(a, debt) {
+  const today = todayISO();
+  const sheet = openSheet(`${sheetHead(debt ? 'Update balance' : 'Update value')}
+    <form id="ub" style="display:flex;flex-direction:column;gap:12px">
+      <div class="grid2">
+        <div class="field"><label for="ubA">${debt ? 'Amount owed' : 'Value'}</label><input id="ubA" inputmode="decimal" required placeholder="0.00"></div>
+        <div class="field"><label for="ubD">As of</label><input id="ubD" type="date" value="${today}" max="${today}" required></div>
+      </div>
+      ${debt ? '<span class="hint small muted" style="margin-top:-6px">Use the balance and date from your statement. The estimate starts fresh from here.</span>' : ''}
+      <div class="err" id="uberr" role="alert"></div>
+      <button class="btn block" type="submit">Save</button>
+    </form>`, 'Update balance');
+  const f = sheet.querySelector('#ub');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('manual/balance', { method: 'POST', body: { id: a.id, balance: f.ubA.value, as_of: f.ubD.value } }); sheet.close(); toast('Balance updated'); refreshManual(a.id); }
+    catch (ex) { sheet.querySelector('#uberr').textContent = ex.message; }
+  };
+  setTimeout(() => f.ubA.focus(), 50);
+}
+
+function rateSheet(a, current) {
+  const today = todayISO();
+  const sheet = openSheet(`${sheetHead('Interest rate')}
+    <form id="rs" style="display:flex;flex-direction:column;gap:12px">
+      <div class="grid2">
+        <div class="field"><label for="rsA">New rate (APR %)</label><input id="rsA" inputmode="decimal" required value="${current ?? ''}"></div>
+        <div class="field"><label for="rsD">Starting</label><input id="rsD" type="date" value="${today}" required></div>
+      </div>
+      <span class="hint small muted" style="margin-top:-6px">For a variable-rate loan, add each new rate with the date it took effect. Earlier rates are kept, so past interest stays right.</span>
+      <div class="err" id="rserr" role="alert"></div>
+      <button class="btn block" type="submit">Save rate</button>
+    </form>`, 'Interest rate');
+  const f = sheet.querySelector('#rs');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('manual/rate', { method: 'POST', body: { id: a.id, apr: f.rsA.value, effective: f.rsD.value } }); sheet.close(); toast('Rate saved'); refreshManual(a.id); }
+    catch (ex) { sheet.querySelector('#rserr').textContent = ex.message; }
+  };
+  setTimeout(() => f.rsA.select(), 50);
+}
+
+async function paymentSheet(a) {
+  const sugg = await paymentSuggestions();
+  const sheet = openSheet(`${sheetHead('Payment details')}
+    <form id="ps" style="display:flex;flex-direction:column;gap:12px">
+      <div class="field"><label for="psM">How the payment shows up in your transactions</label>
+        <input id="psM" list="psugg" maxlength="60" value="${esc(a.payment_match || '')}" placeholder="e.g. Sungage" autocapitalize="off">
+        <datalist id="psugg">${sugg.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        <span class="hint">A word from the payment's name in your checking account.</span></div>
+      <label class="card toggle-row" style="padding:0 14px" for="psR"><span style="font-weight:500">File these payments under Loan payments</span>
+        <span class="switch"><input type="checkbox" id="psR" checked><span></span></span></label>
+      <div class="field"><label for="psP">Monthly payment</label><input id="psP" inputmode="decimal" value="${a.payment_amount ?? ''}" placeholder="Leave blank to use your recent payments"></div>
+      <div class="field"><label for="psE">Loan ends</label><input id="psE" type="month" value="${esc(a.end_month || '')}"></div>
+      <div class="err" id="pserr" role="alert"></div>
+      <button class="btn block" type="submit">Save</button>
+    </form>`, 'Payment details');
+  const f = sheet.querySelector('#ps');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api(`accounts/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { payment_match: f.psM.value, make_rule: f.psR.checked, payment_amount: f.psP.value, end_month: f.psE.value } });
+      sheet.close(); toast('Saved'); refreshManual(a.id);
+    } catch (ex) { sheet.querySelector('#pserr').textContent = ex.message; }
+  };
 }
 
 function editAccount(a) {
@@ -581,7 +808,7 @@ function editAccount(a) {
       <div class="card toggle-row" style="padding:0 14px"><label for="ah" style="font-weight:500">Hide from net worth & spending</label>
         <span class="switch"><input type="checkbox" id="ah" ${a.hidden ? 'checked' : ''}><span></span></span></div>
       <button class="btn block" type="submit">Save</button>
-      <a class="btn secondary block" href="#/account/${encodeURIComponent(a.id)}" data-close>See transactions</a>
+      ${a.manual ? '' : `<a class="btn secondary block" href="#/account/${encodeURIComponent(a.id)}" data-close>See transactions</a>`}
     </form>`, 'Account');
   const f = sheet.querySelector('#af');
   f.onsubmit = async (e) => {

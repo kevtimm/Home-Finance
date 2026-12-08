@@ -55,6 +55,10 @@ def build(seed=7):
             tx(auto, d, 412.37, "PAYMENT RECEIVED")
         if d.day == 10:
             tx(card, d, -92.14, "VERIZON WIRELESS PAYMENTS 800-922-0204 FL")
+        if d.day == 14:
+            tx(chk, d, -245.10, "LAUNCH SERVICING STUDENT LN PMT")
+        if d.day == 22:
+            tx(chk, d, -187.42, "SUNGAGE FINANCIAL ACH PMT")
         if d.day == 12:
             tx(card, d, -19.99, "SPOTIFY USA 877-778-1161 NY")
         if d.day == 15:
