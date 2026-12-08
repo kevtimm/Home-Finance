@@ -1,0 +1,6 @@
+configuration:
+  sync_interval_hours:
+    name: Sync every (hours)
+    description: How often to pull new transactions from SimpleFIN. SimpleFIN allows about 24 requests a day, so 4 hours or more is a good choice.
+network:
+  8099/tcp: Port for the phone app. Change it if 8099 is already used.
