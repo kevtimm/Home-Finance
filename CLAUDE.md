@@ -20,7 +20,8 @@ Explain things in plain language and show screenshots of UI changes before shipp
   - `insights.py`: budgets, cash flow, recurring-bill detection, net worth history.
   - `auth.py`: password (PBKDF2) and signed session cookie.
   - `loans.py`: manual accounts; loan balance estimates (statement balance + daily interest at the
-    rate in effect, minus payments matched in transactions) and payoff projections.
+    rate in effect, minus payments matched in transactions) and payoff projections. A month's
+    payments above `payment_amount`, or any matching `extra_match`, go entirely to principal.
   - `static/`: the phone app. Plain JS (`app.js`), `styles.css`, `index.html`, `sw.js`,
     manifest, icons. **No build step and no npm**: edit the files directly.
 - `tests/`: `test_api.py` runs the full flow against `fake_simplefin.py`, a fake

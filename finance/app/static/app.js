@@ -626,8 +626,10 @@ async function manualForm() {
       <div id="loanBits" style="display:flex;flex-direction:column;gap:12px">
         <div class="grid2">
           <div class="field"><label for="ma">Interest rate (APR %)</label><input id="ma" inputmode="decimal" placeholder="e.g. 5.99"></div>
-          <div class="field"><label for="mp">Monthly payment</label><input id="mp" inputmode="decimal" placeholder="Optional"></div>
+          <div class="field"><label for="mp">Regular monthly payment</label><input id="mp" inputmode="decimal" placeholder="Optional"></div>
         </div>
+        <div class="field"><label for="mx">Extra toward principal each month <span style="font-weight:400">(optional)</span></label><input id="mx" inputmode="decimal" placeholder="e.g. 100">
+          <span class="hint">Anything you pay above the regular payment goes straight to principal. Leave blank and the app works it out from your payments.</span></div>
         <div class="field"><label for="mm">How the payment shows up in your transactions</label>
           <input id="mm" list="msugg" maxlength="60" placeholder="e.g. Sungage" autocapitalize="off">
           <datalist id="msugg">${sugg.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
@@ -654,7 +656,7 @@ async function manualForm() {
     try {
       const r = await api('manual', { method: 'POST', body: {
         name: f.mn.value, org: f.mo.value, type: f.mt.value, balance: f.mb.value, as_of: f.md.value,
-        apr: debt ? f.ma.value : '', payment_amount: debt ? f.mp.value : '', payment_match: debt ? f.mm.value : '',
+        apr: debt ? f.ma.value : '', payment_amount: debt ? f.mp.value : '', extra_amount: debt ? f.mx.value : '', payment_match: debt ? f.mm.value : '',
         make_rule: debt && f.mr.checked, end_month: debt ? f.me.value : '' } });
       sheet.close();
       toast('Account added');
@@ -684,23 +686,27 @@ async function openManual(id) {
     body = `
       <section class="card">
         <div class="card-head"><h2>Next payment</h2><span class="meta">${esc(relDay(p.next_date))}</span></div>
-        ${p.payment ? `<div class="num" style="font-size:26px;font-weight:700;letter-spacing:-.02em">${money(p.payment)}</div>${split}${endNote}`
+        ${p.payment ? `<div class="num" style="font-size:26px;font-weight:700;letter-spacing:-.02em">${money(p.payment)}</div>${split}
+          ${p.extra > 0 ? `<p class="small" style="margin:8px 0 0"><b class="up">+ ${money(p.extra)} extra to principal</b> <span class="muted">${p.extra_planned ? 'planned each month' : 'a month, based on your recent payments'}</span></p>` : ''}${endNote}`
           : '<p class="small muted" style="margin:4px 0 0">Add your monthly payment, or link how it shows up in your transactions, to see this.</p>'}
         ${p.not_covering_interest ? `<div class="banner" style="margin-top:10px;border-color:var(--warn)">${icon('alert', 20)}<p>This payment doesn't cover the monthly interest (${money(p.monthly_interest)}), so the balance will grow.</p></div>` : ''}
       </section>
       <section class="card flush">
         <button type="button" class="row" id="rateBtn"><div class="main"><span class="subt">Interest rate</span><span class="title">${pct(p.apr)} APR</span></div><span class="small" style="color:var(--accent);font-weight:600">Change</span></button>
-        ${p.payoff ? `<div class="row"><div class="main"><span class="subt">Paid off by</span><span class="title">${esc(fmtMonth(p.payoff))} · ${p.months_left} payment${p.months_left === 1 ? '' : 's'} left</span></div></div>
+        ${p.payoff ? `<div class="row"><div class="main"><span class="subt">Paid off by${p.extra > 0 ? ', with extra payments' : ''}</span><span class="title">${esc(fmtMonth(p.payoff))} · ${p.months_left} payment${p.months_left === 1 ? '' : 's'} left</span></div></div>
+        ${p.payoff_without_extra ? `<div class="row"><div class="main"><span class="subt">Without extra payments</span><span class="title">${esc(fmtMonth(p.payoff_without_extra))}</span>
+          <span class="subt up" style="white-space:normal">Your extra saves ${p.months_saved} month${p.months_saved === 1 ? '' : 's'} and ${money(p.interest_saved, { cents: false })} in interest</span></div></div>` : ''}
         <div class="row"><div class="main"><span class="subt">Interest left to pay</span><span class="title num">${money(p.interest_left)}</span></div></div>` : ''}
         <div class="row"><div class="main"><span class="subt">Interest building up</span><span class="title num">about ${money(p.monthly_interest)} a month</span></div></div>
       </section>
       <p class="small muted" style="margin:0 4px">Estimated from your ${money(Math.abs(a.anchor_balance))} balance on ${esc(isoDate(a.anchor_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))},
-        plus daily interest, minus ${est.payments.length} payment${est.payments.length === 1 ? '' : 's'} since${a.payment_match ? ` matching “${esc(a.payment_match)}”` : ''}.</p>
+        plus daily interest, minus ${est.payments.length} payment${est.payments.length === 1 ? '' : 's'} since${a.payment_match ? ` matching “${esc(a.payment_match)}”` : ''}${est.extra_since_statement > 0 ? `, including ${money(est.extra_since_statement)} extra that went straight to principal` : ''}.</p>
       ${!a.payment_match ? `<div class="banner">${icon('alert', 20)}<p>Payments aren't linked yet, so the estimate only adds interest. Tap <b>Payment details</b> to link them.</p></div>` : ''}
       ${d.recent_payments.length ? `<div class="section-head"><h2>Recent payments</h2></div><section class="card flush">${d.recent_payments.map((x) => {
         const sp = est.payments.find((q) => q.date === x.date && q.amount === x.amount);
         return `<div class="row" style="min-height:50px"><div class="main"><span class="title">${esc(isoDate(x.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))}</span>
-          ${sp ? `<span class="subt">${money(sp.interest)} interest · ${money(sp.principal)} principal</span>` : ''}</div><span class="amt num">${money(x.amount)}</span></div>`;
+          ${sp ? `<span class="subt">${[sp.regular > 0 ? `${money(sp.interest)} interest · ${money(sp.principal)} principal` : '', sp.extra > 0 ? `<span class="up">${money(sp.extra)} extra to principal</span>` : ''].filter(Boolean).join(' · ')}</span>`
+            : x.extra > 0 && x.regular === 0 ? '<span class="subt up">Extra to principal</span>' : ''}</div><span class="amt num">${money(x.amount)}</span></div>`;
       }).join('')}</section>` : ''}
       ${d.rates.length > 1 ? `<div class="section-head"><h2>Rate history</h2></div><section class="card flush">${d.rates.slice().reverse().map((r) => `<div class="row" style="min-height:48px">
         <div class="main"><span class="title">${pct(r.apr)}</span><span class="subt">from ${esc(isoDate(r.effective).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }))}</span></div>
@@ -782,7 +788,14 @@ async function paymentSheet(a) {
         <span class="hint">A word from the payment's name in your checking account.</span></div>
       <label class="card toggle-row" style="padding:0 14px" for="psR"><span style="font-weight:500">File these payments under Loan payments</span>
         <span class="switch"><input type="checkbox" id="psR" checked><span></span></span></label>
-      <div class="field"><label for="psP">Monthly payment</label><input id="psP" inputmode="decimal" value="${a.payment_amount ?? ''}" placeholder="Leave blank to use your recent payments"></div>
+      <div class="field"><label for="psP">Regular monthly payment</label><input id="psP" inputmode="decimal" value="${a.payment_amount ?? ''}" placeholder="Leave blank to use your recent payments">
+        <span class="hint">The amount on your statement. Anything paid above it in a month counts as extra toward principal, whether it's a separate payment or one bigger payment.</span></div>
+      <div class="cat-group" style="padding-left:0">Extra toward principal</div>
+      <div class="field"><label for="psX">Extra each month</label><input id="psX" inputmode="decimal" value="${a.extra_amount ?? ''}" placeholder="Leave blank to use what you've been adding">
+        <span class="hint">Used for the payoff date. Leave it blank and the app averages your extra payments from the last 3 months.</span></div>
+      <div class="field"><label for="psXM">Extra payments show up as <span style="font-weight:400">(optional)</span></label>
+        <input id="psXM" list="psugg" maxlength="60" value="${esc(a.extra_match || '')}" placeholder="Only if different from the regular payment" autocapitalize="off">
+        <span class="hint">If your extra payments have their own name in checking, enter a word from it. Those payments go fully to principal.</span></div>
       <div class="field"><label for="psE">Loan ends</label><input id="psE" type="month" value="${esc(a.end_month || '')}"></div>
       <div class="err" id="pserr" role="alert"></div>
       <button class="btn block" type="submit">Save</button>
@@ -791,7 +804,7 @@ async function paymentSheet(a) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     try {
-      await api(`accounts/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { payment_match: f.psM.value, make_rule: f.psR.checked, payment_amount: f.psP.value, end_month: f.psE.value } });
+      await api(`accounts/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { payment_match: f.psM.value, make_rule: f.psR.checked, payment_amount: f.psP.value, end_month: f.psE.value, extra_amount: f.psX.value, extra_match: f.psXM.value } });
       sheet.close(); toast('Saved'); refreshManual(a.id);
     } catch (ex) { sheet.querySelector('#pserr').textContent = ex.message; }
   };

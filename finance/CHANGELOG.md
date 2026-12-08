@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+- Extra payments toward principal on loans. Anything paid above your regular monthly payment
+  (a separate payment or one bigger payment) goes straight to principal.
+- Extra payments with their own name in checking can be linked separately.
+- Loans show the payoff date with and without your extra payments, and the interest you save.
+- Optional planned extra amount each month for the payoff estimate.
+
 ## 0.2.0
 - Add accounts by hand (Accounts → Add) for loans and anything SimpleFIN can't connect, like a house or car.
 - Loans estimate today's balance from your statement balance, daily interest and the payments found in your checking account.

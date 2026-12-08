@@ -131,7 +131,8 @@ def test_manual_loan(client):
     as_of = (dt.date.today() - dt.timedelta(days=75)).isoformat()
     r = client.post("/api/manual", json={"name": "Solar loan", "org": "Sungage Financial", "type": "loan",
                                          "balance": "18,000", "as_of": as_of, "apr": "4.99",
-                                         "payment_match": "sungage", "make_rule": True, "end_month": "2041-06"})
+                                         "payment_match": "sungage", "make_rule": True, "end_month": "2041-06",
+                                         "payment_amount": "187.42"})
     assert r.status_code == 200, r.text
     aid = r.json()["id"]
 
@@ -141,17 +142,28 @@ def test_manual_loan(client):
 
     d = client.get("/api/manual/details", params={"id": aid}).json()
     est, proj = d["estimate"], d["projection"]
-    assert len(est["payments"]) in (2, 3)
-    # check the math independently: daily interest, payments go to interest first
+    assert len(est["payments"]) >= 4
+    regular = [p for p in est["payments"] if p["amount"] == 187.42]
+    extras = [p for p in est["payments"] if p["amount"] == 100]
+    assert regular and extras
+    assert all(p["regular"] == 187.42 and p["extra"] == 0 for p in regular)
+    assert all(p["regular"] == 0 and p["extra"] == 100 and p["interest"] == 0 for p in extras)
+    assert est["extra_since_statement"] == 100 * len(extras)
+    # check the math independently: daily interest; the regular payment pays interest first,
+    # anything above it goes straight to principal
     principal, accrued = 18000.0, 0.0
-    pays = {p["date"]: p["amount"] for p in est["payments"]}
+    pays = {}
+    for p in est["payments"]:
+        pays.setdefault(p["date"], []).append(p["amount"])
     day = dt.date.fromisoformat(as_of)
     while day < dt.date.today():
         day += dt.timedelta(days=1)
         accrued += principal * 0.0499 / 365
-        if day.isoformat() in pays:
-            amt = pays[day.isoformat()]
-            ti = min(amt, accrued); accrued -= ti; principal -= amt - ti
+        for amt in pays.get(day.isoformat(), []):
+            if amt == 187.42:
+                ti = min(amt, accrued); accrued -= ti; principal -= amt - ti
+            else:
+                principal -= amt
     assert abs(est["balance"] - (principal + accrued)) < 0.02
     assert est["balance"] < 18000 + 18000 * 0.0499 * 75 / 365
     assert proj["payment"] == 187.42
@@ -159,6 +171,10 @@ def test_manual_loan(client):
     assert abs(proj["next_interest"] + proj["next_principal"] - 187.42) < 0.02
     assert proj["payoff"] > dt.date.today().strftime("%Y-%m")
     assert proj["payment_for_end_date"] > 0
+    # extra payments are noticed and shorten the loan
+    assert proj["extra"] >= 66 and not proj["extra_planned"]
+    assert proj["payoff_without_extra"] > proj["payoff"]
+    assert proj["months_saved"] > 0 and proj["interest_saved"] > 0
 
     # it counts in net worth as debt
     acc = client.get("/api/accounts").json()
@@ -192,3 +208,31 @@ def test_manual_loan(client):
     assert client.post("/api/manual/delete", json={"id": aid}).status_code == 200
     assert client.post("/api/manual/delete", json={"id": "ACT-chk"}).status_code == 400
     assert not any(a["id"] == aid for a in client.get("/api/accounts").json()["accounts"])
+
+
+def test_combined_payment_and_planned_extra(client):
+    import datetime as dt
+    client.post("/api/login", json={"password": "correct horse"})
+    as_of = (dt.date.today() - dt.timedelta(days=100)).isoformat()
+    # the bank shows one $245.10 payment a month; the regular payment is $200, so $45.10 is extra
+    aid = client.post("/api/manual", json={"name": "Student loan", "type": "loan", "balance": 9000, "as_of": as_of,
+                                           "apr": 5.5, "payment_match": "launch servicing",
+                                           "payment_amount": 200}).json()["id"]
+    d = client.get("/api/manual/details", params={"id": aid}).json()
+    assert d["estimate"]["payments"]
+    assert all(p["regular"] == 200 and abs(p["extra"] - 45.10) < 0.001 for p in d["estimate"]["payments"])
+    assert d["projection"]["payment"] == 200
+    assert abs(d["projection"]["extra"] - 45.10) < 0.01
+    assert d["projection"]["interest_saved"] > 0
+
+    # a planned extra amount overrides what was detected
+    client.patch(f"/api/accounts/{aid}", json={"extra_amount": "150"})
+    p2 = client.get("/api/manual/details", params={"id": aid}).json()["projection"]
+    assert p2["extra"] == 150 and p2["extra_planned"]
+    assert p2["payoff"] < d["projection"]["payoff"]
+
+    # payments with their own name always count fully as extra
+    client.patch(f"/api/accounts/{aid}", json={"extra_amount": "", "payment_amount": "", "extra_match": "launch servicing"})
+    p3 = client.get("/api/manual/details", params={"id": aid}).json()
+    assert all(p["regular"] == 0 and p["extra"] == 245.10 for p in p3["estimate"]["payments"])
+    client.post("/api/manual/delete", json={"id": aid})

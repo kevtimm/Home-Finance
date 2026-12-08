@@ -340,6 +340,12 @@ async def edit_account(aid: str, request: Request):
             db.run("UPDATE accounts SET payment_amount=? WHERE id=?", (_money(b["payment_amount"]), aid))
         if "end_month" in b:
             db.run("UPDATE accounts SET end_month=? WHERE id=?", (_month(b["end_month"]), aid))
+        if "extra_amount" in b:
+            db.run("UPDATE accounts SET extra_amount=? WHERE id=?", (_money(b["extra_amount"]), aid))
+        if "extra_match" in b:
+            db.run("UPDATE accounts SET extra_match=? WHERE id=?", ((b["extra_match"] or "").strip()[:60] or None, aid))
+            if b.get("make_rule"):
+                _loan_rule({"payment_match": b["extra_match"], "make_rule": True})
         if "name" in b and (b["name"] or "").strip():
             db.run("UPDATE accounts SET name=? WHERE id=?", (b["name"].strip()[:60], aid))
         loans.refresh()
@@ -391,6 +397,7 @@ async def create_manual(request: Request):
     b = await body(request)
     b["balance"] = _money(b.get("balance")) or 0
     b["payment_amount"] = _money(b.get("payment_amount"))
+    b["extra_amount"] = _money(b.get("extra_amount"))
     b["end_month"] = _month(b.get("end_month"))
     b["as_of"] = _date(b.get("as_of"))
     if b.get("apr") not in (None, ""):
@@ -404,6 +411,8 @@ async def create_manual(request: Request):
     except ValueError as e:
         raise HTTPException(400, str(e))
     _loan_rule(b)
+    if b.get("extra_match"):
+        _loan_rule({"payment_match": b["extra_match"], "make_rule": b.get("make_rule")})
     loans.refresh()
     return {"id": aid}
 

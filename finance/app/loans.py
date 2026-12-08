@@ -55,28 +55,67 @@ def current_rate(account_id: str, on: dt.date | None = None):
     return allr[0]["apr"] if allr else 0.0
 
 
-def matched_payments(acct: dict, since: str | None = None) -> list:
-    """Payments to this loan found in your other accounts' transactions."""
-    match = (acct.get("payment_match") or "").strip().lower()
+def _like_rows(match: str) -> list:
+    match = (match or "").strip().lower()
     if len(match) < 3:
         return []
-    args = [f"%{match}%", f"%{match}%"]
-    sql = ("SELECT t.posted, -t.amount amount FROM transactions t JOIN accounts a ON a.id=t.account_id "
-           "WHERE t.amount<0 AND t.pending=0 AND coalesce(a.manual,0)=0 "
-           "AND (lower(t.payee) LIKE ? OR lower(t.description) LIKE ?) ")
+    rows = db.q("SELECT t.id, t.posted, -t.amount amount FROM transactions t JOIN accounts a ON a.id=t.account_id "
+                "WHERE t.amount<0 AND t.pending=0 AND coalesce(a.manual,0)=0 "
+                "AND (lower(t.payee) LIKE ? OR lower(t.description) LIKE ?) ORDER BY t.posted, t.id",
+                (f"%{match}%", f"%{match}%"))
+    return rows
+
+
+def matched_payments(acct: dict, since: str | None = None) -> list:
+    """Payments to this loan found in your other accounts' transactions, each split into the
+    regular payment and any extra toward principal.
+
+    - payments matching the "extra" text always go entirely to principal;
+    - with a regular payment amount set, anything paid above it in a calendar month is extra
+      (works for a separate extra payment and for one larger combined payment).
+    """
+    extra_ids = {r["id"] for r in _like_rows(acct.get("extra_match"))}
+    rows = {r["id"]: r for r in _like_rows(acct.get("payment_match"))}
+    for r in _like_rows(acct.get("extra_match")):
+        rows[r["id"]] = r
+    regular_amt = float(acct.get("payment_amount") or 0)
+    used = {}
+    out = []
+    for r in sorted(rows.values(), key=lambda x: (x["posted"], x["id"])):
+        d = dt.date.fromtimestamp(r["posted"])
+        amt = round(r["amount"], 2)
+        if r["id"] in extra_ids:
+            reg = 0.0
+        elif regular_amt:
+            m = d.strftime("%Y-%m")
+            reg = min(amt, max(0.0, regular_amt - used.get(m, 0.0)))
+            used[m] = used.get(m, 0.0) + reg
+        else:
+            reg = amt
+        out.append({"date": d.isoformat(), "amount": amt, "regular": round(reg, 2), "extra": round(amt - reg, 2)})
     if since:
-        # payments made after the statement date
-        sql += "AND t.posted>=? "
-        args.append(int(dt.datetime.combine(_d(since) + dt.timedelta(days=1), dt.time()).timestamp()))
-    rows = db.q(sql + "ORDER BY t.posted", args)
-    return [{"date": dt.date.fromtimestamp(r["posted"]).isoformat(), "amount": round(r["amount"], 2)} for r in rows]
+        # only payments made after the statement date
+        out = [p for p in out if p["date"] > since]
+    return out
 
 
-def usual_payment(acct: dict):
+def usual_payment(acct: dict, hist: list | None = None):
     if acct.get("payment_amount"):
         return float(acct["payment_amount"])
-    recent = [p["amount"] for p in matched_payments(acct)][-3:]
+    hist = matched_payments(acct) if hist is None else hist
+    recent = [p["regular"] for p in hist if p["regular"] > 0][-3:]
     return round(statistics.median(recent), 2) if recent else None
+
+
+def usual_extra(acct: dict, hist: list | None = None) -> float:
+    """Planned extra each month, or what you've added on average over the last 3 months."""
+    if acct.get("extra_amount"):
+        return float(acct["extra_amount"])
+    hist = matched_payments(acct) if hist is None else hist
+    cutoff = (dt.date.today() - dt.timedelta(days=92)).isoformat()
+    recent = [p["extra"] for p in hist if p["date"] >= cutoff]
+    total = sum(recent)
+    return round(total / 3, 2) if total > 0 else 0.0
 
 
 def estimate(acct: dict, today: dt.date | None = None) -> dict:
@@ -91,6 +130,7 @@ def estimate(acct: dict, today: dt.date | None = None) -> dict:
         by_day.setdefault(p["date"], []).append(p)
     accrued = 0.0
     interest_total = 0.0
+    extra_total = 0.0
     applied = []
     day = start
     ri = 0
@@ -104,32 +144,52 @@ def estimate(acct: dict, today: dt.date | None = None) -> dict:
         accrued += i
         interest_total += i
         for p in by_day.get(day.isoformat(), []):
-            to_interest = min(p["amount"], accrued)
+            # the regular payment covers interest first, then principal
+            to_interest = min(p["regular"], accrued)
             accrued -= to_interest
-            to_principal = p["amount"] - to_interest
-            principal = max(0.0, principal - to_principal)
+            to_principal = p["regular"] - to_interest
+            # extra goes straight to principal
+            principal = max(0.0, principal - to_principal - p["extra"])
+            extra_total += p["extra"]
             applied.append({**p, "interest": round(to_interest, 2), "principal": round(to_principal, 2)})
     return {
         "balance": round(principal + accrued, 2),
         "principal": round(principal, 2),
         "accrued_interest": round(accrued, 2),
         "interest_since_statement": round(interest_total, 2),
+        "extra_since_statement": round(extra_total, 2),
         "payments": applied,
         "apr": current_rate(acct["id"], today),
     }
 
 
+def _payoff(bal: float, r: float, pay: float):
+    """(months, total interest) paying `pay` a month at monthly rate r; None if it never pays off."""
+    if pay <= 0 or (r > 0 and pay <= bal * r):
+        return None
+    months = math.ceil(-math.log(1 - bal * r / pay) / math.log(1 + r)) if r > 0 else math.ceil(bal / pay)
+    # the last payment is smaller; walk the schedule for an exact interest total
+    b, interest = bal, 0.0
+    for _ in range(months):
+        i = b * r
+        interest += i
+        b = b + i - pay
+        if b <= 0:
+            break
+    return months, round(interest, 2)
+
+
 def projection(acct: dict, est: dict, today: dt.date | None = None) -> dict:
-    """Next payment split, payoff date and interest left."""
+    """Next payment split, payoff date (with and without extra) and interest left."""
     today = today or dt.date.today()
     bal = est["balance"]
     apr = est["apr"]
     r = apr / 100 / 12
     hist = matched_payments(acct)
-    # next payment date: a month after the last payment, else a month after the statement
-    if hist:
-        last = _d(hist[-1]["date"])
-        nxt = _add_months(last, 1)
+    regular_hist = [p for p in hist if p["regular"] > 0]
+    # next payment date: a month after the last regular payment, else a month after the statement
+    if regular_hist:
+        nxt = _add_months(_d(regular_hist[-1]["date"]), 1)
     else:
         nxt = _add_months(_d(acct["anchor_date"]) if acct.get("anchor_date") else today, 1)
     while nxt <= today:
@@ -143,7 +203,10 @@ def projection(acct: dict, est: dict, today: dt.date | None = None) -> dict:
         out["months_left_scheduled"] = n
         out["payment_for_end_date"] = round(bal / n if r == 0 else bal * r / (1 - (1 + r) ** -n), 2)
 
-    pay = usual_payment(acct) or out.get("payment_for_end_date")
+    pay = usual_payment(acct, hist) or out.get("payment_for_end_date")
+    extra = usual_extra(acct, hist)
+    out["extra"] = extra
+    out["extra_planned"] = bool(acct.get("extra_amount"))
     if not pay or bal <= 0:
         out["payment"] = pay
         return out
@@ -152,13 +215,18 @@ def projection(acct: dict, est: dict, today: dt.date | None = None) -> dict:
     out["payment"] = round(pay, 2)
     out["next_interest"] = round(min(pay, interest_next), 2)
     out["next_principal"] = round(max(0.0, pay - interest_next), 2)
-    if pay <= bal * r:
+    with_extra = _payoff(bal, r, pay + extra)
+    if not with_extra:
         out["not_covering_interest"] = True
         return out
-    months = math.ceil(-math.log(1 - bal * r / pay) / math.log(1 + r)) if r > 0 else math.ceil(bal / pay)
-    out["months_left"] = months
-    out["payoff"] = _add_months(nxt, months - 1).strftime("%Y-%m")
-    out["interest_left"] = round(max(0.0, months * pay - bal), 2)
+    out["months_left"], out["interest_left"] = with_extra
+    out["payoff"] = _add_months(nxt, with_extra[0] - 1).strftime("%Y-%m")
+    if extra > 0:
+        base = _payoff(bal, r, pay)
+        if base:
+            out["payoff_without_extra"] = _add_months(nxt, base[0] - 1).strftime("%Y-%m")
+            out["months_saved"] = base[0] - with_extra[0]
+            out["interest_saved"] = round(base[1] - with_extra[1], 2)
     return out
 
 
@@ -186,10 +254,11 @@ def create(b: dict) -> str:
     _d(as_of)
     aid = "manual:" + uuid.uuid4().hex[:12]
     db.run("INSERT INTO accounts(id, org, name, type, balance, manual, anchor_balance, anchor_date, payment_match, "
-           "payment_amount, end_month, updated_at) VALUES (?,?,?,?,?,1,?,?,?,?,?,?)",
+           "payment_amount, end_month, extra_amount, extra_match, updated_at) VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?,?)",
            (aid, (b.get("org") or "").strip()[:60], name, atype, signed, signed, as_of,
             (b.get("payment_match") or "").strip()[:60] or None, b.get("payment_amount") or None,
-            b.get("end_month") or None, int(time.time())))
+            b.get("end_month") or None, b.get("extra_amount") or None,
+            (b.get("extra_match") or "").strip()[:60] or None, int(time.time())))
     if atype in DEBT_TYPES and b.get("apr") not in (None, ""):
         set_rate(aid, float(b["apr"]), as_of)
     refresh()
@@ -217,7 +286,7 @@ def details(aid: str) -> dict | None:
         est = estimate(a)
         out["estimate"] = est
         out["projection"] = projection(a, est)
-        out["recent_payments"] = matched_payments(a)[-6:][::-1]
+        out["recent_payments"] = matched_payments(a)[-8:][::-1]
     stale_days = (dt.date.today() - _d(a["anchor_date"])).days if a["anchor_date"] else None
     out["days_since_statement"] = stale_days
     return out

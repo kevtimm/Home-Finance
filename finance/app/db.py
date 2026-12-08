@@ -125,6 +125,8 @@ MIGRATIONS = {
         ("payment_match", "TEXT"),              # text that identifies payments in your transactions
         ("payment_amount", "REAL"),             # your usual monthly payment
         ("end_month", "TEXT"),                  # YYYY-MM the loan is scheduled to be paid off
+        ("extra_amount", "REAL"),               # planned extra toward principal each month
+        ("extra_match", "TEXT"),                # text that identifies extra-principal payments, if different
     ],
 }
 

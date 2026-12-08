@@ -59,6 +59,8 @@ def build(seed=7):
             tx(chk, d, -245.10, "LAUNCH SERVICING STUDENT LN PMT")
         if d.day == 22:
             tx(chk, d, -187.42, "SUNGAGE FINANCIAL ACH PMT")
+        if d.day == 26:
+            tx(chk, d, -100.00, "SUNGAGE FINANCIAL ACH PMT")   # extra toward principal
         if d.day == 12:
             tx(card, d, -19.99, "SPOTIFY USA 877-778-1161 NY")
         if d.day == 15:

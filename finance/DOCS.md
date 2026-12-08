@@ -41,6 +41,11 @@ On **Accounts**, tap **Add → Add an account by hand**.
   (for example `sungage`). The app estimates today's balance by adding daily
   interest and subtracting each payment it finds. Payments pay interest first,
   then principal.
+- **Extra toward principal:** enter your **regular monthly payment** (Payment details).
+  Anything you pay above it in a month, as a separate payment or one bigger payment,
+  goes straight to principal. If extra payments have their own name in checking, add it
+  under **Extra payments show up as**. The loan shows your payoff date with and without
+  the extra, and the interest you save.
 - **Rate changes:** open the loan → **Interest rate → Change**, and enter the new
   rate with the date it started.
 - **Stay accurate:** every so often, tap **Update balance from a statement**. The
